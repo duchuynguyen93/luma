@@ -1,0 +1,17 @@
+[package]
+name = "luma-probe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "luma-probe"
+path = "src/main.rs"
+
+[dependencies]
+luma-core = { path = "../core" }
+luma-platform = { path = "../platform" }
