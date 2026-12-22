@@ -28,7 +28,7 @@ use windows::Win32::Graphics::Gdi::{
     EnumDisplaySettingsExW, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    HWND_BROADCAST, SC_MONITORPOWER, SendMessageW, WM_SYSCOMMAND,
+    HWND_BROADCAST, PostMessageW, SC_MONITORPOWER, WM_SYSCOMMAND,
 };
 use windows::core::{BOOL, HSTRING};
 
@@ -591,16 +591,17 @@ impl Displays for WinDisplays {
     }
 
     fn power_all_off(&mut self) -> Result<(), BackendError> {
+        // Posted, not sent: a broadcast `SendMessage` blocks on any hung window.
         // SAFETY: broadcast of a system command with value parameters only; 2 = power off.
         unsafe {
-            SendMessageW(
-                HWND_BROADCAST,
+            PostMessageW(
+                Some(HWND_BROADCAST),
                 WM_SYSCOMMAND,
-                Some(WPARAM(SC_MONITORPOWER as usize)),
-                Some(LPARAM(2)),
+                WPARAM(SC_MONITORPOWER as usize),
+                LPARAM(2),
             )
-        };
-        Ok(())
+        }
+        .map_err(|e| os_error("PostMessageW(monitor power)", &e))
     }
 
     fn os_handle(&mut self, key: &MonitorKey) -> Option<(u64, String)> {
