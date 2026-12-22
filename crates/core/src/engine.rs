@@ -4,7 +4,9 @@
 use std::collections::BTreeMap;
 
 use crate::model::{AppKey, Config, DdcSupport, Levels, Look, Monitor, MonitorKey, Preset, vcp};
-use crate::schedule::{FADE_STEP_SECS, Field, Now, levels_at, point_passed};
+use crate::schedule::{
+    FADE_SECS, FADE_STEP_SECS, Field, Now, Scheduled, fade_level, levels_at, point_passed,
+};
 
 /// What the engine asks the platform to do.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -115,12 +117,38 @@ pub fn desired(
     look
 }
 
-/// The stateful part: restore points of presets and the pacing of schedule fades.
+/// Where the fade of one slider started.
+#[derive(Clone, Copy, Debug)]
+struct Latch {
+    /// Instant of the point being faded to.
+    point: i64,
+    /// When the start level was taken.
+    at: i64,
+    from: u8,
+}
+
+impl Latch {
+    /// The level now, on the point's step grid; the fade ends [`FADE_SECS`] after the point.
+    fn level(self, to: u8, now: Now) -> u8 {
+        let step = (now.unix - self.point) / FADE_STEP_SECS;
+        let start = (self.at - self.point) / FADE_STEP_SECS;
+        fade_level(
+            self.from,
+            to,
+            step - start,
+            FADE_SECS / FADE_STEP_SECS - start,
+        )
+    }
+}
+
+/// The stateful part: restore points of presets and the start and pacing of schedule fades.
 #[derive(Clone, Debug, Default)]
 pub struct Engine {
     preset: Option<String>,
     /// Restore points: the values, from before any preset, of everything a preset holds.
     restore: Look,
+    /// Start of every fade the schedule is running right now.
+    fades: BTreeMap<(MonitorKey, Field), Latch>,
     /// Per monitor: when a fade step was last sent, and for which slider.
     fade_sent: BTreeMap<MonitorKey, (i64, Field)>,
 }
@@ -136,7 +164,11 @@ impl Engine {
     }
 
     /// Actions that bring `monitors` (the last known state) to what is wanted now. Nothing is
-    /// emitted for values that already match. `manual` is cleared when it expires.
+    /// emitted for values that already match, and a value is wanted until `monitors` shows it, so
+    /// a command that failed comes again. `manual` is cleared when it expires.
+    ///
+    /// A schedule fade starts from the level the monitor has when the schedule takes it over (the
+    /// previous point's level when that is unknown).
     pub fn tick(
         &mut self,
         config: &Config,
@@ -158,14 +190,16 @@ impl Engine {
         let held = preset.map_or(&empty, |p| &p.look);
         let mut target = desired(config, now, running, manual.as_ref());
         self.capture(held, monitors);
-        self.release(held, monitors, &mut target);
+        self.release(held, manual.as_ref(), monitors, &mut target);
 
-        let mut fading = levels_at(config, now);
-        fading.retain(|_, s| s.fading);
+        let mut window = levels_at(config, now);
+        window.retain(|_, s| now.unix - s.since < FADE_SECS);
         let overridden = |key: &MonitorKey, field: Field| {
             let in_look = |l: &Look| l.levels.get(key).and_then(|lv| field.get(lv)).is_some();
             in_look(held) || manual.as_ref().is_some_and(|m| in_look(&m.look))
         };
+        window.retain(|(key, field), _| !overridden(key, *field));
+        self.latch(now, &window, monitors);
 
         let mut actions = Vec::new();
         for m in monitors {
@@ -178,9 +212,21 @@ impl Engine {
                         Field::Brightness => m.brightness,
                         Field::Contrast => m.contrast,
                     };
-                    let (Some(percent), Some(known)) = (field.get(levels), known) else {
+                    let (Some(mut percent), Some(known)) = (field.get(levels), known) else {
                         continue;
                     };
+                    let slot = (m.key.clone(), field);
+                    let mut fading = false;
+                    if let (Some(s), Some(latch)) = (window.get(&slot), self.fades.get(&slot))
+                        && latch.from != s.to
+                    {
+                        percent = latch.level(s.to, now);
+                        fading = true;
+                        // No command just to round the raw value of the same percent.
+                        if percent == known.percent() {
+                            continue;
+                        }
+                    }
                     let value = known.raw_from_percent(percent);
                     if value == known.current {
                         continue;
@@ -190,7 +236,7 @@ impl Engine {
                         code: field.code(),
                         value,
                     };
-                    if fading.contains_key(&(m.key.clone(), field)) && !overridden(&m.key, field) {
+                    if fading {
                         steps.push((field, action));
                     } else {
                         actions.push(action);
@@ -217,6 +263,39 @@ impl Engine {
             }
         }
         actions
+    }
+
+    /// Keeps one start level per slider in `window` (fields the schedule is fading right now),
+    /// taken when it first shows up there; forgets the others.
+    fn latch(
+        &mut self,
+        now: Now,
+        window: &BTreeMap<(MonitorKey, Field), Scheduled>,
+        monitors: &[Monitor],
+    ) {
+        self.fades
+            .retain(|slot, l| window.get(slot).is_some_and(|s| s.since == l.point));
+        for (slot, s) in window {
+            let Some(m) = monitors.iter().find(|m| m.key == slot.0) else {
+                continue;
+            };
+            let known = match slot.1 {
+                Field::Brightness => m.brightness,
+                Field::Contrast => m.contrast,
+            };
+            self.fades.entry(slot.clone()).or_insert(match known {
+                Some(v) => Latch {
+                    point: s.since,
+                    at: now.unix,
+                    from: v.percent(),
+                },
+                None => Latch {
+                    point: s.since,
+                    at: s.since,
+                    from: s.from,
+                },
+            });
+        }
     }
 
     /// At most one fade command per monitor per [`FADE_STEP_SECS`]; with both sliders fading they
@@ -269,9 +348,16 @@ impl Engine {
     }
 
     /// Hands back what no preset holds any more. Levels go to what manual/schedule want now, or
-    /// to the restore point when they say nothing; refresh rate and HDR always go to the restore
-    /// point. Monitors that are away keep their restore points.
-    fn release(&mut self, held: &Look, monitors: &[Monitor], target: &mut Look) {
+    /// to the restore point when they say nothing; refresh rate and HDR go to the restore point
+    /// unless changed by hand since. A restore point is kept until the monitor shows it, so a
+    /// failed command comes again. Monitors that are away keep their restore points.
+    fn release(
+        &mut self,
+        held: &Look,
+        manual: Option<&ManualOverride>,
+        monitors: &[Monitor],
+        target: &mut Look,
+    ) {
         for m in monitors {
             let key = &m.key;
             if let Some(saved) = self.restore.levels.get_mut(key) {
@@ -282,9 +368,16 @@ impl Engine {
                     let Some(old) = field.get(saved) else {
                         continue;
                     };
+                    let known = match field {
+                        Field::Brightness => m.brightness,
+                        Field::Contrast => m.contrast,
+                    };
                     let slot = target.levels.entry(key.clone()).or_default();
                     if field.get(slot).is_none() {
                         field.set(slot, Some(old));
+                        if known.is_some_and(|v| v.current != v.raw_from_percent(old)) {
+                            continue;
+                        }
                     }
                     field.set(saved, None);
                 }
@@ -293,14 +386,26 @@ impl Engine {
                 }
             }
             if !held.refresh.contains_key(key)
-                && let Some(hz) = self.restore.refresh.remove(key)
+                && let Some(&hz) = self.restore.refresh.get(key)
             {
-                target.refresh.insert(key.clone(), hz);
+                let by_hand = manual.is_some_and(|o| o.look.refresh.contains_key(key));
+                if !by_hand {
+                    target.refresh.insert(key.clone(), hz);
+                }
+                if by_hand || m.refresh == hz {
+                    self.restore.refresh.remove(key);
+                }
             }
             if !held.hdr.contains_key(key)
-                && let Some(on) = self.restore.hdr.remove(key)
+                && let Some(&on) = self.restore.hdr.get(key)
             {
-                target.hdr.insert(key.clone(), on);
+                let by_hand = manual.is_some_and(|o| o.look.hdr.contains_key(key));
+                if !by_hand {
+                    target.hdr.insert(key.clone(), on);
+                }
+                if by_hand || m.hdr == Some(on) {
+                    self.restore.hdr.remove(key);
+                }
             }
         }
     }
@@ -341,9 +446,12 @@ pub fn apply(monitors: &mut [Monitor], action: &Action) {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::mock::{HONGXIA, MockDisplays, TUF};
-    use crate::model::{Location, Schedule, SchedulePoint, TimeSpec};
+    use crate::model::{Location, Schedule, SchedulePoint, TimeSpec, Vcp};
+    use crate::throttle::Throttle;
 
     const OFFSET: i32 = 7 * 60;
     /// 2026-06-21 00:00 in Vietnam.
@@ -666,5 +774,156 @@ mod tests {
         let get = |now| level(&desired(&c, now, &[], None), &tuf());
         assert_eq!(get(at(12, 0, 0)), Some(80));
         assert_eq!(get(at(18, 30, 0)), Some(30));
+    }
+
+    /// Ticks every 30 s over `[18:00, 18:10]`, applying everything; returns the TUF brightness
+    /// after each tick.
+    fn run_fade(
+        engine: &mut Engine,
+        c: &Config,
+        slot: &mut Option<ManualOverride>,
+        monitors: &mut [Monitor],
+    ) -> Vec<u16> {
+        (0..=20)
+            .map(|step| {
+                let acts = engine.tick(c, at(18, 0, step * 30), &[], slot, monitors);
+                apply_all(monitors, &acts);
+                monitors[0].brightness.unwrap().current
+            })
+            .collect()
+    }
+
+    fn set_tuf(monitors: &mut [Monitor], v: u16) {
+        monitors[0].brightness = Some(Vcp {
+            current: v,
+            max: 100,
+        });
+    }
+
+    #[test]
+    fn a_fade_starts_from_the_manual_level_without_jumping_back() {
+        let c = config();
+        let mut monitors = MockDisplays::two_monitors().monitor_list();
+        set_tuf(&mut monitors, 55);
+        let mut slot = Some(manual(55, at(12, 0, 0)));
+        let mut engine = Engine::new();
+        assert!(
+            engine
+                .tick(&c, at(17, 59, 0), &[], &mut slot, &monitors)
+                .is_empty()
+        );
+        let seen = run_fade(&mut engine, &c, &mut slot, &mut monitors);
+        assert_eq!(seen[0], 55);
+        assert!(seen.windows(2).all(|w| w[1] <= w[0]), "{seen:?}");
+        assert!(seen[10] < 55 && seen[10] > 40, "{seen:?}");
+        assert_eq!(seen[20], 40);
+    }
+
+    #[test]
+    fn a_fade_also_starts_from_a_hand_set_level_when_the_points_agree() {
+        let mut c = config();
+        c.schedule.points[0].levels = brightness(tuf(), 40);
+        let mut monitors = MockDisplays::two_monitors().monitor_list();
+        set_tuf(&mut monitors, 55);
+        let seen = run_fade(&mut Engine::new(), &c, &mut None, &mut monitors);
+        assert_eq!((seen[0], seen[20]), (55, 40));
+        assert!(seen.windows(2).all(|w| w[1] <= w[0]), "{seen:?}");
+    }
+
+    #[test]
+    fn a_fade_with_an_unknown_start_uses_the_previous_point() {
+        let c = config();
+        let mut monitors = MockDisplays::two_monitors().monitor_list();
+        let mut engine = Engine::new();
+        monitors[0].brightness = None;
+        assert!(
+            engine
+                .tick(&c, at(18, 0, 0), &[], &mut None, &monitors)
+                .iter()
+                .all(|a| !matches!(a, Action::SetVcp { monitor, .. } if *monitor == tuf()))
+        );
+        set_tuf(&mut monitors, 20);
+        let acts = engine.tick(&c, at(18, 5, 0), &[], &mut None, &monitors);
+        apply_all(&mut monitors, &acts);
+        // Halfway from 80 to 40.
+        assert_eq!(monitors[0].brightness.unwrap().current, 60);
+    }
+
+    #[test]
+    fn a_preset_ending_mid_fade_fades_on_from_its_own_level() {
+        let mut c = config();
+        c.presets.push(preset("g", "game.exe", 100));
+        let mut monitors = MockDisplays::two_monitors().monitor_list();
+        let mut engine = Engine::new();
+        let running = [AppKey::new("game.exe")];
+        let a = engine.tick(&c, at(17, 59, 0), &running, &mut None, &monitors);
+        apply_all(&mut monitors, &a);
+        let a = engine.tick(&c, at(18, 5, 0), &[], &mut None, &monitors);
+        assert_eq!(a, Vec::new(), "no jump to the point's curve");
+        let a = engine.tick(&c, at(18, 7, 30), &[], &mut None, &monitors);
+        apply_all(&mut monitors, &a);
+        assert_eq!(monitors[0].brightness.unwrap().current, 70);
+        let a = engine.tick(&c, at(18, 10, 0), &[], &mut None, &monitors);
+        apply_all(&mut monitors, &a);
+        assert_eq!(monitors[0].brightness.unwrap().current, 40);
+    }
+
+    #[test]
+    fn a_failed_send_comes_again_from_the_engine_on_the_next_tick() {
+        let c = config();
+        let mut displays = MockDisplays::two_monitors();
+        displays.failing_values = vec![40];
+        let monitors = displays.monitor_list();
+        let mut engine = Engine::new();
+        let mut throttle = Throttle::default();
+        let first = engine.tick(&c, at(20, 0, 0), &[], &mut None, &monitors);
+        for a in &first {
+            let Action::SetVcp {
+                monitor,
+                code,
+                value,
+            } = a
+            else {
+                panic!("{a:?}");
+            };
+            throttle.push(monitor, *code, *value);
+        }
+        for command in throttle.due(Duration::ZERO) {
+            assert!(
+                displays
+                    .set_vcp(&command.monitor, command.code, command.value)
+                    .is_err()
+            );
+        }
+        // The throttle forgets it; the known state did not change, so the engine asks again.
+        assert!(throttle.is_empty());
+        assert!(throttle.due(Duration::from_secs(1)).is_empty());
+        let again = engine.tick(&c, at(20, 0, 1), &[], &mut None, &displays.monitor_list());
+        assert_eq!(again, first);
+    }
+
+    #[test]
+    fn a_failed_restore_comes_again() {
+        let mut p = preset("g", "game.exe", 100);
+        p.look.refresh.insert(tuf(), 144);
+        p.look.hdr.insert(tuf(), true);
+        let c = Config {
+            presets: vec![p],
+            ..Config::default()
+        };
+        let mut monitors = MockDisplays::two_monitors().monitor_list();
+        let mut engine = Engine::new();
+        let running = [AppKey::new("game.exe")];
+        let a = engine.tick(&c, at(12, 0, 0), &running, &mut None, &monitors);
+        apply_all(&mut monitors, &a);
+        let first = engine.tick(&c, at(13, 0, 0), &[], &mut None, &monitors);
+        assert_eq!(first.len(), 3, "{first:?}");
+        // Nothing was applied: all three are still wanted.
+        let again = engine.tick(&c, at(13, 0, 1), &[], &mut None, &monitors);
+        assert_eq!(again, first);
+        apply_all(&mut monitors, &again);
+        let after = engine.tick(&c, at(13, 0, 2), &[], &mut None, &monitors);
+        assert_eq!(after, Vec::new());
+        assert_eq!(engine.restore_points(), &Look::default());
     }
 }

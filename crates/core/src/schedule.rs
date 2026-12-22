@@ -67,6 +67,23 @@ pub struct Scheduled {
     pub level: u8,
     /// Still between the previous level and the new one.
     pub fading: bool,
+    /// Level of the previous point.
+    pub from: u8,
+    /// Level of the point in charge.
+    pub to: u8,
+    /// UTC instant of the point in charge.
+    pub since: i64,
+}
+
+/// The level at `step` of `steps` on the way from `from` to `to`, to whole percents, rounding
+/// half away from zero.
+pub fn fade_level(from: u8, to: u8, step: i64, steps: i64) -> u8 {
+    if step >= steps {
+        return to;
+    }
+    let delta = (i64::from(to) - i64::from(from)) * step.max(0);
+    let rounded = (delta.abs() * 2 + steps) / (steps * 2) * delta.signum();
+    (i64::from(from) + rounded).clamp(0, 100) as u8
 }
 
 /// UTC instant of `at` on the local date `day`; `None` for sun times without a location or
@@ -152,16 +169,23 @@ pub fn levels_at(config: &Config, now: Now) -> BTreeMap<(MonitorKey, Field), Sch
             let elapsed = now.unix - since;
             let fading = from != to && elapsed < FADE_SECS;
             let level = if fading {
-                let steps = FADE_SECS / FADE_STEP_SECS;
-                let step = elapsed / FADE_STEP_SECS;
-                let delta = (i64::from(to) - i64::from(from)) * step;
-                // Round half away from zero, to whole percents.
-                let rounded = (delta.abs() * 2 + steps) / (steps * 2) * delta.signum();
-                (i64::from(from) + rounded).clamp(0, 100) as u8
+                fade_level(
+                    from,
+                    to,
+                    elapsed / FADE_STEP_SECS,
+                    FADE_SECS / FADE_STEP_SECS,
+                )
             } else {
                 to
             };
-            out.insert((key.clone(), field), Scheduled { level, fading });
+            let scheduled = Scheduled {
+                level,
+                fading,
+                from,
+                to,
+                since,
+            };
+            out.insert((key.clone(), field), scheduled);
         }
     }
     out

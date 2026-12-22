@@ -1,5 +1,8 @@
 //! Coalescing queue for DDC writes: only the newest value per control is kept, and a monitor gets
 //! at most one command per interval. Pure: the caller passes a monotonic `now`.
+//!
+//! Failed commands are not queued again: the platform layer retries a DDC call itself, and after
+//! that the known value is unchanged, so the engine asks again on a later tick.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -8,22 +11,17 @@ use crate::model::MonitorKey;
 
 /// Minimum time between two commands to one monitor.
 pub const MIN_INTERVAL: Duration = Duration::from_millis(100);
-/// How often a failed command is queued again.
-pub const MAX_RETRIES: u8 = 2;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Command {
     pub monitor: MonitorKey,
     pub code: u8,
     pub value: u16,
-    /// 0 for the first try.
-    pub attempt: u8,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct Pending {
     value: u16,
-    attempt: u8,
     /// Queue position, so two controls of one monitor take turns.
     seq: u64,
 }
@@ -60,16 +58,10 @@ impl Throttle {
     pub fn push(&mut self, monitor: &MonitorKey, code: u8, value: u16) {
         self.seq += 1;
         let seq = self.seq;
-        let slot = self
-            .pending
+        self.pending
             .entry((monitor.clone(), code))
-            .or_insert(Pending {
-                value,
-                attempt: 0,
-                seq,
-            });
-        slot.value = value;
-        slot.attempt = 0;
+            .or_insert(Pending { value, seq })
+            .value = value;
     }
 
     /// The commands to send now: at most one per monitor.
@@ -96,31 +88,9 @@ impl Throttle {
                     monitor: key.0,
                     code: key.1,
                     value: p.value,
-                    attempt: p.attempt,
                 })
             })
             .collect()
-    }
-
-    /// Queues a failed command again unless a newer value is waiting. `false` = given up.
-    pub fn failed(&mut self, command: &Command) -> bool {
-        let key = (command.monitor.clone(), command.code);
-        if self.pending.contains_key(&key) {
-            return true;
-        }
-        if command.attempt >= MAX_RETRIES {
-            return false;
-        }
-        self.seq += 1;
-        self.pending.insert(
-            key,
-            Pending {
-                value: command.value,
-                attempt: command.attempt + 1,
-                seq: self.seq,
-            },
-        );
-        true
     }
 }
 
@@ -166,23 +136,13 @@ mod tests {
     }
 
     #[test]
-    fn failures_are_retried_twice_unless_superseded() {
+    fn a_sent_command_is_never_queued_again() {
         let a = MonitorKey::new("a");
         let mut t = Throttle::default();
         t.push(&a, 0x10, 5);
-        let mut now = 0;
-        for attempt in 0..=MAX_RETRIES {
-            let due = t.due(ms(now));
-            assert_eq!(due[0].attempt, attempt);
-            assert_eq!(t.failed(&due[0]), attempt < MAX_RETRIES);
-            now += 100;
-        }
+        assert_eq!(values(&t.due(ms(0))), vec![(0x10, 5)]);
+        // Whether it worked or not, nothing comes out again.
         assert!(t.is_empty());
-
-        t.push(&a, 0x10, 5);
-        let sent = t.due(ms(now)).remove(0);
-        t.push(&a, 0x10, 9);
-        assert!(t.failed(&sent));
-        assert_eq!(values(&t.due(ms(now + 100))), vec![(0x10, 9)]);
+        assert!(t.due(ms(100)).is_empty());
     }
 }
