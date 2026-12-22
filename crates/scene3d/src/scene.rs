@@ -137,12 +137,15 @@ fn monitor_objects(
     out.push(object(0, Part::Glow, glow));
 
     let (bw, bd) = (p.width * 0.19, 2.6);
+    // The neck stands behind the back shell; the base plate reaches under it.
+    let back = -DEPTH - SHELL_DEPTH;
+    let base_back = back - 0.6;
     let shadow = Face {
         points: vec![
             v(cx - bw * 1.35, 0.0, bd),
             v(cx + bw * 1.35, 0.0, bd),
-            v(cx + bw * 1.35, 0.0, -bd - 1.0),
-            v(cx - bw * 1.35, 0.0, -bd - 1.0),
+            v(cx + bw * 1.35, 0.0, base_back - 1.0),
+            v(cx - bw * 1.35, 0.0, base_back - 1.0),
         ],
         surface: Surface::Flat(Rgba::new(0.0, 0.0, 0.0, 0.28)),
     };
@@ -150,9 +153,12 @@ fn monitor_objects(
     out.push(object(
         2,
         Part::Stand,
-        cuboid(v(cx - bw, 0.0, -bd), v(cx + bw, 0.35, bd - 0.6), STAND),
+        cuboid(
+            v(cx - bw, 0.0, base_back),
+            v(cx + bw, 0.35, bd - 0.6),
+            STAND,
+        ),
     ));
-    let back = -DEPTH - SHELL_DEPTH;
     out.push(object(
         3,
         Part::Stand,
