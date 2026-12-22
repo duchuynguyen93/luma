@@ -77,12 +77,21 @@ fn parse_value(s: &str) -> Option<u16> {
     }
 }
 
-/// The monitor meant by `selector`: its number in `list` (from 1), or a part of its name.
+/// The monitor meant by `selector`: its number in `list` (from 1), or a part of its name. One or
+/// two digits are always a number, so a mistyped one never picks a monitor by its model name.
 fn select<'a>(monitors: &'a [Monitor], selector: &str) -> Result<&'a Monitor, String> {
-    if let Ok(n) = selector.parse::<usize>()
-        && let Some(m) = n.checked_sub(1).and_then(|i| monitors.get(i))
+    if selector.len() <= 2
+        && let Ok(n) = selector.parse::<usize>()
     {
-        return Ok(m);
+        return n
+            .checked_sub(1)
+            .and_then(|i| monitors.get(i))
+            .ok_or_else(|| {
+                format!(
+                    "no monitor number {n} ({} found, see `list`)",
+                    monitors.len()
+                )
+            });
     }
     let needle = selector.to_lowercase();
     let found: Vec<&Monitor> = monitors
@@ -394,10 +403,8 @@ mod tests {
         // Part of the model name, not a list number.
         assert_eq!(select(&monitors, "250").unwrap().key, monitors[1].key);
         assert!(select(&monitors, "mock").is_err(), "ambiguous");
-        assert!(
-            select(&monitors, "9").is_err(),
-            "neither a number in the list nor in a name"
-        );
+        assert!(select(&monitors, "0").is_err(), "no fall back to \"U250U\"");
+        assert!(select(&monitors, "27").is_err());
         assert!(select(&monitors, "dell").is_err());
     }
 

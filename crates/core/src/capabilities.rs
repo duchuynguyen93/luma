@@ -207,22 +207,39 @@ mod tests {
     // https://github.com/rockowitz/ddcutil/blob/master/src/vcp/parse_capabilities.c
 
     /// "GSM LG Ultra HD": VCP codes packed without spaces.
-    const LG: &str = "(prot(monitor)type(LED)model(25UM65)cmds(01 02 03 0C E33 F3)\
-        vcp(0203(10 00)0405080B0C101214(05 07 08 0B) 16181A5260(3033 04)6C6E70\
-        87ACAEB6C0C6C8C9D6(01 04)DFE4E5E6E7E8E9EAEBED(00 10 20 40)EE(00 01)\
-        FE(01 02 03)FF)mswhql(1)mccs_ver(2.1))";
+    const LG: &str = concat!(
+        "(prot(monitor)type(LED)model(25UM65)cmds(01 02 03 0C E33 F3)",
+        "vcp(0203(10 00)0405080B0C101214(05 07 08 0B) 16181A5260(3033 04)6C6E70",
+        "87ACAEB6C0C6C8C9D6(01 04)DFE4E5E6E7E8E9EAEBED(00 10 20 40)EE(00 01)",
+        "FE(01 02 03)FF)mswhql(1)mccs_ver(2.1))",
+    );
 
     /// "Asus PB287": `model` without parentheses.
-    const ASUS: &str = "(prot(monitor) type(LCD)model LCDPB287 cmds(01 02 03 07 0C F3) \
-        vcp(02 04 05 08 0B 0C 10 12 14(05 06 08 0B) 16 18 1A 60(11 12 0F) \
-        62 6C 6E 70 8D(01 02) A8 AC AE B6 C6 C8 C9 D6(01 04) DF) \
-        mccs_ver(2.1)asset_eep(32)mpu(01)mswhql(1))";
+    const ASUS: &str = concat!(
+        "(prot(monitor) type(LCD)model LCDPB287 cmds(01 02 03 07 0C F3) ",
+        "vcp(02 04 05 08 0B 0C 10 12 14(05 06 08 0B) 16 18 1A 60(11 12 0F) ",
+        "62 6C 6E 70 8D(01 02) A8 AC AE B6 C6 C8 C9 D6(01 04) DF) ",
+        "mccs_ver(2.1)asset_eep(32)mpu(01)mswhql(1))",
+    );
 
-    /// "LEN-27U_10-26577" (shortened after the input list): odd input values, repeats.
-    const LENOVO: &str = "(prot(monitor)type(LCD)model(Lenovo Legion 27U-10)cmds(01 02 03 07 0C E3 F3)\
-        vcp(02 04 05 08 10 12 14(01 05 06 08 0B 0F) 16 18 1A 52 60(11 12 0F FF 11 12 0F 31) \
-        72(05 78 FB 00 50 64 78 8C A0) F7(01(01) 02 09(01 02(00 03 04 05 06) 03(05 78))) FD)\
-        mswhql(1)asset_eep(40)mccs_ver(2.2))";
+    /// "LEN-27U_10-26577": odd input values, repeats, deeply nested groups.
+    const LENOVO: &str = concat!(
+        "(prot(monitor)type(LCD)model(Lenovo Legion 27U-10)cmds(01 02 03 07 0C E3 F3)",
+        "vcp(02 04 05 08 10 12 14(01 05 06 08 0B 0F) 16 18 1A 52 60(11 12 0F FF 11 12 0F 31) ",
+        "72(05 78 FB 00 50 64 78 8C A0) 86(02 05) A5(00 01 02) AC AE B2 B6 ",
+        "C6(03 02 9F 00 E0 85 00 78 00 88 88 00 C8 00 74 00 00 00 00) C8 C9 CA ",
+        "CC(02 03 04 05 06 09 0A 0D) D6(01 05) DF E0(00 03 04 05 06) EA(00 01) ",
+        "EB(00 01 02) EC(00 01 FF 00 02 03) EF(00 01) F2(00 01) F4(00 01 02) ",
+        "F5(00 01 02 FF 00 01 04) F6(07) F7(01(01) 02 09(01 02(00 03 04 05 06) ",
+        "03(05 78 FB 50 64 78 8C A0)) 0A(01 02(00 03 04 05 06) ",
+        "03(05 78 FB 50 64 78 8C A0)) 0B(00 01) 0D(00 02) 15(00 01 02 03 04) ",
+        "1A(00 01) 1D(00 01 02 03 05 06 07) 21(00 01) 28(00 01) 29(00 01 02 03) ",
+        "2A(00 01)) F8(01(07) 02 09(01 03(05 78 FB 50 64 78 8C A0)) ",
+        "0A(01 03(05 78 FB 50 64 78 8C A0)) 0B(00 01) 0D(00 02) 15(00 01 02 03 04) ",
+        "1A(00 01) 1D(00 01 02 03 05 06 07) 21(00 01) 28(00 01) 29(00 01 02 03) ",
+        "2A(00 01)) F9(01 02 03 04 05 06 0A) FA(00 10 12 14 86 A5 E0 EA EF(00 01 07 08 09) ",
+        "F7(0B 13 15 21) F9) FB FC FD)mswhql(1)asset_eep(40)mccs_ver(2.2))",
+    );
 
     fn values(caps: &Capabilities) -> Vec<u8> {
         caps.inputs().iter().map(|i| i.value).collect()
@@ -258,9 +275,9 @@ mod tests {
         let c = parse(LENOVO);
         assert_eq!(c.model.as_deref(), Some("Lenovo Legion 27U-10"));
         assert_eq!(values(&c), vec![0x11, 0x12, 0x0F, 0xFF, 0x31]);
-        assert_eq!(
-            c.vcp[&0xF7],
-            vec![0x01, 0x02, 0x09],
+        assert!(c.vcp[&0xF7].starts_with(&[0x01, 0x02, 0x09]));
+        assert!(
+            !c.vcp[&0xF7].contains(&0x78),
             "deeper levels are not values"
         );
         assert!(c.vcp.contains_key(&0xFD));

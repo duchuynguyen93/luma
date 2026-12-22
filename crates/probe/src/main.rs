@@ -4,6 +4,7 @@
 
 mod commands;
 mod report;
+mod warnings;
 
 use std::io::{BufRead as _, Write as _};
 use std::process::ExitCode;
@@ -43,6 +44,7 @@ fn main() -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
+    warnings::install();
     let mut report = Report::create(args.first().map_or("help", String::as_str));
     match &report.path {
         Some(p) => report.line(&format!("report: {}", p.display())),

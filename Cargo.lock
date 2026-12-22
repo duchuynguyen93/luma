@@ -3689,6 +3689,7 @@ dependencies = [
 name = "luma-probe"
 version = "0.1.0"
 dependencies = [
+ "log",
  "luma-core",
  "luma-platform",
 ]

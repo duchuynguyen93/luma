@@ -91,10 +91,17 @@ fn eprintln_warn(text: &str) {
 impl Sink for Report {
     #[allow(clippy::print_stdout, reason = "a CLI prints its results")]
     fn line(&mut self, text: &str) {
-        println!("{text}");
-        if let Some(f) = &mut self.file {
-            let _ = writeln!(f, "{text}");
-            let _ = f.flush();
+        // Warnings logged while producing this line go in front of it.
+        for line in crate::warnings::take()
+            .iter()
+            .map(String::as_str)
+            .chain([text])
+        {
+            println!("{line}");
+            if let Some(f) = &mut self.file {
+                let _ = writeln!(f, "{line}");
+                let _ = f.flush();
+            }
         }
     }
 }

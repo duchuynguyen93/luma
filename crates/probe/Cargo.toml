@@ -15,3 +15,4 @@ path = "src/main.rs"
 [dependencies]
 luma-core = { path = "../core" }
 luma-platform = { path = "../platform" }
+log = "0.4"

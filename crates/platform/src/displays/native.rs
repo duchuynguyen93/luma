@@ -65,7 +65,8 @@ struct Entry {
     name: String,
     hmonitor: u64,
     gdi_name: String,
-    handle: HANDLE,
+    /// The error when Windows gave no physical monitor: listed anyway, without DDC.
+    handle: Result<HANDLE, BackendError>,
     /// Adapter and target id, for HDR.
     target: Option<(LUID, u32)>,
 }
@@ -362,30 +363,52 @@ impl WinDisplays {
     fn enumerate(&mut self) -> Result<(), BackendError> {
         self.entries.clear();
         self.physical.clear();
+        // (HMONITOR, device name, index into `physical` or why there is none)
         let mut found = Vec::new();
         for monitor in hmonitors()? {
-            let name = gdi_name(monitor)?;
-            match physical_monitors(monitor) {
-                Ok(p) => {
-                    found.push((monitor, name));
-                    self.physical.push(p);
+            let name = match gdi_name(monitor) {
+                Ok(name) => name,
+                Err(e) => {
+                    log::warn!("HMONITOR 0x{:X} left out: {e}", monitor.0 as usize);
+                    continue;
                 }
-                Err(e) => log::warn!("{name}: {e}"),
-            }
+            };
+            let physical = match physical_monitors(monitor) {
+                Ok(p) => {
+                    self.physical.push(p);
+                    Ok(self.physical.len() - 1)
+                }
+                Err(e) => {
+                    log::warn!("{name}: {e}");
+                    Err(e)
+                }
+            };
+            found.push((monitor, name, physical));
         }
-        let paths = active_paths()?
+        // Without DisplayConfig the monitors are still listed, under fallback names and keys.
+        let paths: Vec<Path> = active_paths()
+            .unwrap_or_else(|e| {
+                log::warn!("{e}");
+                Vec::new()
+            })
             .iter()
-            .map(read_path)
-            .collect::<Result<Vec<_>, _>>()?;
+            .filter_map(|p| read_path(p).map_err(|e| log::warn!("{e}")).ok())
+            .collect();
         let names: Vec<(String, usize)> = found
             .iter()
-            .zip(&self.physical)
-            .map(|((_, name), p)| (name.clone(), p.0.len()))
+            .map(|(_, name, physical)| {
+                let count = physical.as_ref().map_or(1, |&i| self.physical[i].0.len());
+                (name.clone(), count)
+            })
             .collect();
         let sources: Vec<String> = paths.iter().map(|p| p.gdi_name.clone()).collect();
         for (number, j) in join_displays(&names, &sources).into_iter().enumerate() {
-            let (hmonitor, gdi) = &found[j.monitor];
-            let pm = self.physical[j.monitor].0[j.physical];
+            let (hmonitor, gdi, physical) = &found[j.monitor];
+            let handle = physical.clone().map(|i| {
+                let pm = self.physical[i].0[j.physical];
+                // `PHYSICAL_MONITOR` is packed: copy the field out.
+                pm.hPhysicalMonitor
+            });
             let path = j.path.map(|i| &paths[i]);
             let key = match path {
                 Some(p) if !p.device_path.is_empty() => MonitorKey::new(&p.device_path),
@@ -400,8 +423,7 @@ impl WinDisplays {
                 name,
                 hmonitor: hmonitor.0 as usize as u64,
                 gdi_name: gdi.clone(),
-                // `PHYSICAL_MONITOR` is packed: copy the field out.
-                handle: pm.hPhysicalMonitor,
+                handle,
                 target: path.map(|p| (p.adapter, p.target_id)),
             });
         }
@@ -444,7 +466,7 @@ impl Displays for WinDisplays {
                 (
                     e.key.clone(),
                     e.name.clone(),
-                    e.handle,
+                    e.handle.clone(),
                     e.gdi_name.clone(),
                     e.target,
                 )
@@ -452,21 +474,26 @@ impl Displays for WinDisplays {
             .collect();
         let mut out = Vec::new();
         for (key, name, handle, gdi, target) in found {
-            let (brightness, _) = read_vcp(handle, vcp::BRIGHTNESS);
-            let caps = self.cached_capabilities(&key, handle);
-            let parsed = caps.as_ref().map(|c| parse(c)).unwrap_or_default();
-            let support = match &brightness {
-                Ok(_) => DdcSupport::Yes,
-                Err(_) if !parsed.vcp.is_empty() => DdcSupport::Yes,
+            let mut inputs = Vec::new();
+            let (mut brightness, mut contrast, mut input) = (None, None, None);
+            let support = match handle {
                 Err(e) => DdcSupport::No(e.to_string()),
-            };
-            let (contrast, input) = if support == DdcSupport::Yes {
-                (
-                    read_vcp(handle, vcp::CONTRAST).0.ok(),
-                    read_vcp(handle, vcp::INPUT_SOURCE).0.ok(),
-                )
-            } else {
-                (None, None)
+                Ok(handle) => {
+                    let first = read_vcp(handle, vcp::BRIGHTNESS).0;
+                    let caps = self.cached_capabilities(&key, handle);
+                    let parsed = caps.as_ref().map(|c| parse(c)).unwrap_or_default();
+                    let support = match &first {
+                        Err(e) if parsed.vcp.is_empty() => DdcSupport::No(e.to_string()),
+                        _ => DdcSupport::Yes,
+                    };
+                    brightness = first.ok();
+                    if support == DdcSupport::Yes {
+                        contrast = read_vcp(handle, vcp::CONTRAST).0.ok();
+                        input = read_vcp(handle, vcp::INPUT_SOURCE).0.ok();
+                    }
+                    inputs = parsed.inputs();
+                    support
+                }
             };
             let (bounds, refresh) = current_mode(&gdi);
             let refresh_modes =
@@ -476,9 +503,9 @@ impl Displays for WinDisplays {
                 name,
                 nickname: None,
                 ddc: support,
-                brightness: brightness.ok(),
+                brightness,
                 contrast,
-                inputs: parsed.inputs(),
+                inputs,
                 // Some monitors put junk in the high byte.
                 current_input: input.map(|v| (v.current & 0xFF) as u8),
                 refresh_modes,
@@ -492,14 +519,14 @@ impl Displays for WinDisplays {
     }
 
     fn get_vcp(&mut self, key: &MonitorKey, code: u8) -> Result<Vcp, BackendError> {
-        let handle = self.entry(key)?.handle;
+        let handle = self.entry(key)?.handle.clone()?;
         let (result, stats) = read_vcp(handle, code);
         self.last = Some(stats);
         result
     }
 
     fn set_vcp(&mut self, key: &MonitorKey, code: u8, value: u16) -> Result<(), BackendError> {
-        let handle = self.entry(key)?.handle;
+        let handle = self.entry(key)?.handle.clone()?;
         let (result, stats) = ddc("SetVCPFeature", || {
             // SAFETY: `handle` is a live physical-monitor handle.
             if unsafe { SetVCPFeature(handle, code, u32::from(value)) } == 0 {
@@ -512,7 +539,7 @@ impl Displays for WinDisplays {
     }
 
     fn capabilities(&mut self, key: &MonitorKey) -> Result<String, BackendError> {
-        let handle = self.entry(key)?.handle;
+        let handle = self.entry(key)?.handle.clone()?;
         if matches!(self.capabilities.get(key), Some(Err(_))) {
             self.capabilities.remove(key);
         }
