@@ -217,11 +217,9 @@ impl Engine {
                     };
                     let slot = (m.key.clone(), field);
                     let mut fading = false;
-                    if let (Some(s), Some(latch)) = (window.get(&slot), self.fades.get(&slot))
-                        && latch.from != s.to
-                    {
+                    if let (Some(s), Some(latch)) = (window.get(&slot), self.fades.get(&slot)) {
                         percent = latch.level(s.to, now);
-                        fading = true;
+                        fading = latch.from != s.to;
                         // No command just to round the raw value of the same percent.
                         if percent == known.percent() {
                             continue;
@@ -824,6 +822,18 @@ mod tests {
         let seen = run_fade(&mut Engine::new(), &c, &mut None, &mut monitors);
         assert_eq!((seen[0], seen[20]), (55, 40));
         assert!(seen.windows(2).all(|w| w[1] <= w[0]), "{seen:?}");
+    }
+
+    #[test]
+    fn a_monitor_already_at_the_new_level_stays_there() {
+        let c = config();
+        let mut monitors = MockDisplays::two_monitors().monitor_list();
+        set_tuf(&mut monitors, 40);
+        let mut slot = Some(manual(40, at(12, 0, 0)));
+        let mut engine = Engine::new();
+        engine.tick(&c, at(17, 59, 0), &[], &mut slot, &monitors);
+        let seen = run_fade(&mut engine, &c, &mut slot, &mut monitors);
+        assert_eq!(seen, vec![40; 21]);
     }
 
     #[test]
