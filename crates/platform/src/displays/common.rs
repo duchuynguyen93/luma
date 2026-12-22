@@ -76,6 +76,18 @@ pub fn refresh_rates(modes: &[(u32, u32, u32)], width: u32, height: u32) -> Vec<
     out
 }
 
+/// The registry key (under `HKLM`) that holds a monitor's EDID, from its DisplayConfig
+/// `monitorDevicePath`: `\\?\DISPLAY#<hardware id>#<instance>#{guid}`.
+pub fn edid_registry_key(device_path: &str) -> Option<String> {
+    let mut parts = device_path.split('#');
+    let (class, hardware, instance) = (parts.next()?, parts.next()?, parts.next()?);
+    let part_ok = |s: &str| !s.is_empty() && !s.contains('\\');
+    let is_display = class.eq_ignore_ascii_case(r"\\?\DISPLAY");
+    (is_display && part_ok(hardware) && part_ok(instance)).then(|| {
+        format!(r"SYSTEM\CurrentControlSet\Enum\DISPLAY\{hardware}\{instance}\Device Parameters")
+    })
+}
+
 /// Text of a NUL-terminated UTF-16 buffer.
 pub fn from_wide(buf: &[u16]) -> String {
     let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
@@ -148,6 +160,28 @@ mod tests {
             (2560, 1440, 1),
         ];
         assert_eq!(refresh_rates(&modes, 2560, 1440), vec![60, 200]);
+    }
+
+    #[test]
+    fn edid_key_comes_from_the_device_path() {
+        let path =
+            r"\\?\DISPLAY#AUS27A1#5&1234abcd&0&UID4353#{e6f07b5f-ee97-4a90-b076-33f57bf4eaa7}";
+        assert_eq!(
+            edid_registry_key(path).as_deref(),
+            Some(
+                r"SYSTEM\CurrentControlSet\Enum\DISPLAY\AUS27A1\5&1234abcd&0&UID4353\Device Parameters"
+            )
+        );
+        for bad in [
+            "",
+            r"\\.\DISPLAY1#0",
+            r"\\?\DISPLAY#AUS27A1",
+            r"\\?\DISPLAY##x#{g}",
+            r"\\?\DISPLAY#a\..#x#{g}",
+            r"\\?\USB#a#b#{g}",
+        ] {
+            assert_eq!(edid_registry_key(bad), None, "{bad}");
+        }
     }
 
     #[test]

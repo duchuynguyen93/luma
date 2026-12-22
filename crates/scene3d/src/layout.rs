@@ -36,19 +36,46 @@ impl Placement {
     }
 }
 
-fn panel_size(bounds: Rect, diagonal: f32) -> (f32, f32) {
+/// Width and height in inches of a panel with this diagonal and the aspect ratio of `bounds`.
+fn from_diagonal(bounds: Rect, diagonal: f32) -> (f32, f32) {
     let aspect = if bounds.width > 0 && bounds.height > 0 {
         bounds.width as f32 / bounds.height as f32
     } else {
         16.0 / 9.0
     };
-    let d = if diagonal > 0.0 {
-        diagonal
-    } else {
-        DEFAULT_DIAGONAL
-    };
-    let height = d / (aspect * aspect + 1.0).sqrt();
+    let height = diagonal / (aspect * aspect + 1.0).sqrt();
     (aspect * height, height)
+}
+
+/// A diagonal written in a monitor name: a number followed by `"` or `inch` (`ASUS TUF 27"`,
+/// `24.5 inch`). Model numbers without a unit do not count.
+pub fn diagonal_in_name(name: &str) -> Option<f32> {
+    let lower = name.to_ascii_lowercase();
+    let number = |c: char| c.is_ascii_digit() || c == '.';
+    let ends = lower.match_indices('"').chain(lower.match_indices("inch"));
+    ends.filter_map(|(at, _)| {
+        let head = lower[..at].trim_end_matches([' ', '-']);
+        let start = head.trim_end_matches(number).len();
+        head[start..].parse::<f32>().ok()
+    })
+    .find(|d| (5.0..=120.0).contains(d))
+}
+
+/// Width and height in inches to draw a monitor at: its physical size (`size_mm`, turned like
+/// `bounds`), else the diagonal in its name, else 24".
+pub fn panel_size_inches(bounds: Rect, size_mm: Option<(u16, u16)>, name: &str) -> (f32, f32) {
+    match size_mm {
+        Some((w, h)) if w > 0 && h > 0 => {
+            let (w, h) = (f32::from(w) / 25.4, f32::from(h) / 25.4);
+            // The EDID gives the native orientation; a rotated desktop rotates the panel.
+            if (bounds.height > bounds.width) == (w > h) {
+                (h, w)
+            } else {
+                (w, h)
+            }
+        }
+        _ => from_diagonal(bounds, diagonal_in_name(name).unwrap_or(DEFAULT_DIAGONAL)),
+    }
 }
 
 /// Desktop distance between two rectangles along x and y (negative when they overlap).
@@ -70,17 +97,23 @@ fn center_of(r: Rect) -> (f32, f32) {
     )
 }
 
-/// One placement per entry of `bounds`, in the same order. `sizes_inches` are diagonals; missing
-/// ones count as 24". The group is centred on x = 0 and stands on the desk.
+/// One placement per entry of `bounds`, in the same order. `sizes` are (width, height) in inches
+/// (see [`panel_size_inches`]); missing ones are 24". The group is centred on x = 0 and stands on the desk.
 ///
 /// Desktop pixels do not map to inches the same way on two monitors, so each monitor is put next
 /// to its nearest already-placed neighbour (beside or above/below, as on the desktop) and the
 /// desktop offset across that edge is converted with the mean pixel density.
-pub fn layout_monitors(bounds: &[Rect], sizes_inches: &[f32]) -> Vec<Placement> {
+pub fn layout_monitors(bounds: &[Rect], sizes: &[(f32, f32)]) -> Vec<Placement> {
     let sizes: Vec<(f32, f32)> = bounds
         .iter()
         .enumerate()
-        .map(|(i, &b)| panel_size(b, sizes_inches.get(i).copied().unwrap_or(0.0)))
+        .map(|(i, &b)| {
+            sizes
+                .get(i)
+                .copied()
+                .filter(|&(w, h)| w > 0.0 && h > 0.0)
+                .unwrap_or_else(|| from_diagonal(b, DEFAULT_DIAGONAL))
+        })
         .collect();
     let ppi = bounds
         .iter()
@@ -142,4 +175,47 @@ pub fn layout_monitors(bounds: &[Rect], sizes_inches: &[f32]) -> Vec<Placement> 
         p.center[1] += shift_y;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WIDE: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 2560,
+        height: 1440,
+    };
+    const TALL: Rect = Rect {
+        x: 0,
+        y: 0,
+        width: 1440,
+        height: 2560,
+    };
+
+    fn close(a: (f32, f32), b: (f32, f32)) -> bool {
+        (a.0 - b.0).abs() < 0.05 && (a.1 - b.1).abs() < 0.05
+    }
+
+    #[test]
+    fn diagonals_in_names() {
+        assert_eq!(diagonal_in_name(r#"ASUS TUF 27" (mock)"#), Some(27.0));
+        assert_eq!(diagonal_in_name("Portable 15.6-Inch"), Some(15.6));
+        assert_eq!(diagonal_in_name("LG 34 inch"), Some(34.0));
+        assert_eq!(diagonal_in_name("Hongxia U250U-Pro"), None);
+        assert_eq!(diagonal_in_name(r#"the "best" 2 inch"#), None);
+    }
+
+    #[test]
+    fn physical_size_wins_then_the_name_then_24() {
+        let (w, h) = panel_size_inches(WIDE, Some((598, 336)), r#"x 32""#);
+        assert!(close((w, h), (23.54, 13.23)));
+        // A rotated desktop turns the panel, with or without an EDID.
+        assert!(close(panel_size_inches(TALL, Some((598, 336)), ""), (h, w)));
+        let (w, h) = panel_size_inches(TALL, None, r#"x 27""#);
+        assert!(h > w && (w.hypot(h) - 27.0).abs() < 0.01);
+        let (w, h) = panel_size_inches(WIDE, None, "U250U");
+        assert!((w.hypot(h) - DEFAULT_DIAGONAL).abs() < 0.01);
+    }
 }

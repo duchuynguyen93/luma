@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use luma_core::capabilities::{input_name, parse};
-use luma_core::{BackendError, DdcSupport, Monitor, Vcp, vcp};
+use luma_core::{BackendError, DdcSupport, Monitor, Vcp, edid, vcp};
 use luma_platform::Displays;
 
 use crate::report::Sink;
@@ -150,6 +150,34 @@ fn timing<D: Displays>(d: &D) -> String {
         .map_or_else(String::new, |c| format!(", {} attempt(s)", c.attempts))
 }
 
+/// Size, name and the base block in hex.
+fn edid_lines(raw: Option<&[u8]>) -> Vec<String> {
+    let Some(raw) = raw else {
+        return vec!["  EDID: n/a".to_string()];
+    };
+    let parsed = edid::parse(raw);
+    let size = parsed.as_ref().and_then(|e| e.size_mm).map_or_else(
+        || "unknown".to_string(),
+        |(w, h)| {
+            let inches = f64::from(w).hypot(f64::from(h)) / 25.4;
+            format!("{} x {} cm, {inches:.1}\" diagonal", w / 10, h / 10)
+        },
+    );
+    let name = parsed.as_ref().and_then(|e| e.name.as_deref());
+    let mut lines = Vec::new();
+    if parsed.is_none() {
+        lines.push("  EDID: not a valid base block".to_string());
+    }
+    lines.push(format!("  EDID size: {size}"));
+    lines.push(format!("  EDID name: {}", name.unwrap_or("n/a")));
+    lines.push(format!("  EDID raw ({} bytes read):", raw.len()));
+    for row in raw[..raw.len().min(edid::BLOCK)].chunks(16) {
+        let hex: Vec<String> = row.iter().map(|b| format!("{b:02X}")).collect();
+        lines.push(format!("    {}", hex.join(" ")));
+    }
+    lines
+}
+
 fn print_monitor<D: Displays>(d: &mut D, number: usize, m: &Monitor, out: &mut dyn Sink) {
     out.line(&format!("#{number} {}", m.name));
     out.line(&format!("  devicePath: {}", m.key));
@@ -162,6 +190,9 @@ fn print_monitor<D: Displays>(d: &mut D, number: usize, m: &Monitor, out: &mut d
         "  bounds: x={} y={} {}x{}",
         b.x, b.y, b.width, b.height
     ));
+    for line in edid_lines(d.edid(&m.key).as_deref()) {
+        out.line(&line);
+    }
     out.line(&match &m.ddc {
         DdcSupport::Yes => "  DDC/CI: yes".to_string(),
         DdcSupport::No(why) => format!("  DDC/CI: NO ({why})"),
@@ -393,6 +424,23 @@ mod tests {
         let (code, text) = go(&mut MockDisplays::default(), &["selfcheck"], false);
         assert_eq!(code, Some(EXIT_OK));
         assert!(text.contains("0 monitor(s)"));
+    }
+
+    #[test]
+    fn edid_is_shown_as_size_name_and_hex() {
+        // Synthetic base block: 60 x 34 cm, name "MOCK" in the descriptor at 54.
+        let mut raw = vec![0u8; 256];
+        raw[..8].copy_from_slice(&[0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0]);
+        (raw[21], raw[22], raw[57]) = (60, 34, 0xFC);
+        raw[59..64].copy_from_slice(b"MOCK\n");
+        let lines = edid_lines(Some(&raw));
+        assert_eq!(lines[0], "  EDID size: 60 x 34 cm, 27.2\" diagonal");
+        assert_eq!(lines[1], "  EDID name: MOCK");
+        assert_eq!(lines[2], "  EDID raw (256 bytes read):");
+        assert_eq!(lines.len(), 3 + 8, "the first 128 bytes, 16 per line");
+        assert!(lines[3].starts_with("    00 FF FF"), "{}", lines[3]);
+        assert_eq!(edid_lines(None), ["  EDID: n/a"]);
+        assert!(edid_lines(Some(&[1, 2]))[0].contains("not a valid"));
     }
 
     #[test]

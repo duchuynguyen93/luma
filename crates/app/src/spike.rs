@@ -10,9 +10,11 @@ use std::time::Instant;
 use gpui_kit::component::slider::{Slider, SliderEvent, SliderState};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
-use luma_core::mock::{MOCK_SIZES, MockDisplays};
+use luma_core::mock::MockDisplays;
 use luma_core::{Monitor, vcp};
-use luma_scene3d::{MAX_PITCH_DEG, MAX_YAW_DEG, Placement, View, layout_monitors};
+use luma_scene3d::{
+    MAX_PITCH_DEG, MAX_YAW_DEG, Placement, View, layout_monitors, panel_size_inches,
+};
 use luma_ui::theme::{self, Role, StyledExt};
 use luma_ui::{Card, Switch, SwitchRow};
 
@@ -74,7 +76,11 @@ impl SpikeView {
         }
         let monitors = displays.monitor_list();
         let bounds: Vec<_> = monitors.iter().map(|m| m.bounds).collect();
-        let placements = layout_monitors(&bounds, &MOCK_SIZES);
+        let sizes: Vec<_> = monitors
+            .iter()
+            .map(|m| panel_size_inches(m.bounds, m.size_mm, &m.name))
+            .collect();
+        let placements = layout_monitors(&bounds, &sizes);
 
         let mut sliders = Vec::new();
         let mut subscriptions = Vec::new();

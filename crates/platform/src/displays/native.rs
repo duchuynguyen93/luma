@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use luma_core::capabilities::parse;
-use luma_core::{BackendError, DdcSupport, Monitor, MonitorKey, Rect, Vcp, vcp};
+use luma_core::{BackendError, DdcSupport, Monitor, MonitorKey, Rect, Vcp, edid, vcp};
 use windows::Win32::Devices::Display::{
     CapabilitiesRequestAndCapabilitiesReply, DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
     DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
@@ -27,13 +27,17 @@ use windows::Win32::Graphics::Gdi::{
     ENUM_DISPLAY_SETTINGS_FLAGS, ENUM_DISPLAY_SETTINGS_MODE, EnumDisplayMonitors,
     EnumDisplaySettingsExW, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO, MONITORINFOEXW,
 };
+use windows::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_BINARY, RegGetValueW};
 use windows::Win32::UI::WindowsAndMessaging::{
     HWND_BROADCAST, PostMessageW, SC_MONITORPOWER, WM_SYSCOMMAND,
 };
-use windows::core::{BOOL, HSTRING};
+use windows::core::{BOOL, HSTRING, w};
 
 use super::Displays;
-use super::common::{CallStats, from_wide, join_displays, refresh_rates, retry};
+use super::common::{CallStats, edid_registry_key, from_wide, join_displays, refresh_rates, retry};
+
+/// Room for a base block and seven extensions; longer EDIDs are not read.
+const MAX_EDID: usize = 8 * edid::BLOCK;
 
 /// Longest capabilities string we accept (real ones are below 4 KiB).
 const MAX_CAPS: u32 = 16 * 1024;
@@ -69,6 +73,8 @@ struct Entry {
     handle: Result<HANDLE, BackendError>,
     /// Adapter and target id, for HDR.
     target: Option<(LUID, u32)>,
+    /// Raw EDID from the registry.
+    edid: Option<Vec<u8>>,
 }
 
 #[derive(Default)]
@@ -254,6 +260,32 @@ fn physical_monitors(monitor: HMONITOR) -> Result<Physical, BackendError> {
     Ok(Physical(list))
 }
 
+/// The EDID Windows stored for a monitor, read-only. `None` when there is none to read.
+fn read_edid(device_path: &str) -> Option<Vec<u8>> {
+    let key = HSTRING::from(edid_registry_key(device_path)?);
+    let mut buf = vec![0u8; MAX_EDID];
+    let mut len = buf.len() as u32;
+    // SAFETY: `key` lives through the call, the value name is a literal, and `len` is the size
+    // of `buf`.
+    let code = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            &key,
+            w!("EDID"),
+            RRF_RT_REG_BINARY,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    if code != ERROR_SUCCESS {
+        log::warn!("no EDID for {device_path} (error {})", code.0);
+        return None;
+    }
+    buf.truncate(len as usize);
+    Some(buf)
+}
+
 fn devmode(gdi_name: &str, mode: ENUM_DISPLAY_SETTINGS_MODE) -> Option<DEVMODEW> {
     let mut dm = DEVMODEW {
         dmSize: size_of::<DEVMODEW>() as u16,
@@ -414,9 +446,14 @@ impl WinDisplays {
                 Some(p) if !p.device_path.is_empty() => MonitorKey::new(&p.device_path),
                 _ => MonitorKey::new(&format!("{gdi}#{}", j.physical)),
             };
+            let edid = path.and_then(|p| read_edid(&p.device_path));
             let name = match path {
                 Some(p) if !p.friendly_name.is_empty() => p.friendly_name.clone(),
-                _ => format!("Display {}", number + 1),
+                _ => edid
+                    .as_deref()
+                    .and_then(edid::parse)
+                    .and_then(|e| e.name)
+                    .unwrap_or_else(|| format!("Display {}", number + 1)),
             };
             self.entries.push(Entry {
                 key,
@@ -425,6 +462,7 @@ impl WinDisplays {
                 gdi_name: gdi.clone(),
                 handle,
                 target: path.map(|p| (p.adapter, p.target_id)),
+                edid,
             });
         }
         Ok(())
@@ -469,11 +507,15 @@ impl Displays for WinDisplays {
                     e.handle.clone(),
                     e.gdi_name.clone(),
                     e.target,
+                    e.edid
+                        .as_deref()
+                        .and_then(edid::parse)
+                        .and_then(|e| e.size_mm),
                 )
             })
             .collect();
         let mut out = Vec::new();
-        for (key, name, handle, gdi, target) in found {
+        for (key, name, handle, gdi, target, size_mm) in found {
             let mut inputs = Vec::new();
             let (mut brightness, mut contrast, mut input) = (None, None, None);
             let support = match handle {
@@ -512,6 +554,7 @@ impl Displays for WinDisplays {
                 refresh,
                 hdr: target.and_then(|(a, id)| hdr_state(a, id)),
                 bounds,
+                size_mm,
             });
         }
         out.sort_by_key(|m| (m.bounds.x, m.bounds.y));
@@ -607,6 +650,10 @@ impl Displays for WinDisplays {
     fn os_handle(&mut self, key: &MonitorKey) -> Option<(u64, String)> {
         let e = self.entry(key).ok()?;
         Some((e.hmonitor, e.gdi_name.clone()))
+    }
+
+    fn edid(&mut self, key: &MonitorKey) -> Option<Vec<u8>> {
+        self.entry(key).ok()?.edid.clone()
     }
 
     fn last_call(&self) -> Option<CallStats> {

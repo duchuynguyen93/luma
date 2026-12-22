@@ -35,6 +35,11 @@ pub trait Displays {
         None
     }
 
+    /// Diagnostics: the raw EDID of a monitor, as read by the last enumeration.
+    fn edid(&mut self, _key: &MonitorKey) -> Option<Vec<u8>> {
+        None
+    }
+
     /// Diagnostics: attempts and time of the last DDC call, successful or not.
     fn last_call(&self) -> Option<CallStats> {
         None

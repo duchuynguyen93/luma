@@ -15,8 +15,9 @@ const TUF_CAPS: &str =
 const HONGXIA_CAPS: &str =
     "(prot(monitor)type(LCD)model(U250U-MOCK)vcp(10 12 60(0F 10 11) D6(01 04))mccs_ver(2.1))";
 
-/// Diagonal sizes of the mock monitors in inches, in [`MockDisplays::monitor_list`] order.
-pub const MOCK_SIZES: [f32; 2] = [27.0, 24.0];
+/// Physical sizes of the mock monitors (27" and 24.5", 16:9), in
+/// [`MockDisplays::monitor_list`] order.
+pub const MOCK_SIZES: [(u16, u16); 2] = [(598, 336), (543, 302)];
 
 #[derive(Clone, Debug, Default)]
 pub struct MockDisplays {
@@ -35,6 +36,7 @@ fn monitor(
     name: &str,
     caps: &str,
     bounds: Rect,
+    size_mm: (u16, u16),
     modes: &[u32],
     hdr: Option<bool>,
 ) -> Monitor {
@@ -57,6 +59,7 @@ fn monitor(
         refresh: modes.last().copied().unwrap_or(60),
         hdr,
         bounds,
+        size_mm: Some(size_mm),
     }
 }
 
@@ -73,6 +76,7 @@ impl MockDisplays {
                     width: 2560,
                     height: 1440,
                 },
+                MOCK_SIZES[0],
                 &[60, 120, 144, 165, 200],
                 Some(false),
             ),
@@ -86,6 +90,7 @@ impl MockDisplays {
                     width: 1920,
                     height: 1080,
                 },
+                MOCK_SIZES[1],
                 &[60, 144, 240, 360, 480],
                 None,
             ),

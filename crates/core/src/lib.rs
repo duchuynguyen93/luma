@@ -4,6 +4,7 @@
 //! No OS calls, no GPUI. Everything that touches Windows lives in `luma-platform`.
 
 pub mod capabilities;
+pub mod edid;
 pub mod engine;
 pub mod error;
 pub mod mock;
@@ -14,6 +15,7 @@ pub mod sun;
 pub mod throttle;
 
 pub use capabilities::Capabilities;
+pub use edid::Edid;
 pub use engine::{Action, Engine, ManualOverride, RunningApps, desired};
 pub use error::BackendError;
 pub use model::{

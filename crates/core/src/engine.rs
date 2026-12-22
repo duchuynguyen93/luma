@@ -283,17 +283,13 @@ impl Engine {
                 Field::Brightness => m.brightness,
                 Field::Contrast => m.contrast,
             };
-            self.fades.entry(slot.clone()).or_insert(match known {
-                Some(v) => Latch {
+            self.fades.entry(slot.clone()).or_insert_with(|| {
+                let (at, from) = known.map_or((s.since, s.from), |v| (now.unix, v.percent()));
+                Latch {
                     point: s.since,
-                    at: now.unix,
-                    from: v.percent(),
-                },
-                None => Latch {
-                    point: s.since,
-                    at: s.since,
-                    from: s.from,
-                },
+                    at,
+                    from,
+                }
             });
         }
     }

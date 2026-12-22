@@ -282,7 +282,7 @@ impl Scene {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::layout::{GAP, LIFT, layout_monitors};
+    use crate::layout::{GAP, LIFT, layout_monitors, panel_size_inches};
     use luma_core::Rect;
 
     fn rect(x: i32, y: i32, width: i32, height: i32) -> Rect {
@@ -294,8 +294,17 @@ mod tests {
         }
     }
 
+    fn layout(bounds: &[Rect], diagonals: &[f32]) -> Vec<Placement> {
+        let sizes: Vec<(f32, f32)> = bounds
+            .iter()
+            .zip(diagonals)
+            .map(|(&b, d)| panel_size_inches(b, None, &format!("{d}\"")))
+            .collect();
+        layout_monitors(bounds, &sizes)
+    }
+
     fn two() -> Vec<Placement> {
-        layout_monitors(
+        layout(
             &[rect(0, 0, 2560, 1440), rect(2560, 360, 1920, 1080)],
             &[27.0, 24.0],
         )
@@ -319,12 +328,12 @@ mod tests {
 
     #[test]
     fn left_of_primary_and_stacked_layouts() {
-        let p = layout_monitors(
+        let p = layout(
             &[rect(0, 0, 2560, 1440), rect(-1920, 0, 1920, 1080)],
             &[27.0, 24.0],
         );
         assert!(p[1].right() < p[0].left());
-        let p = layout_monitors(
+        let p = layout(
             &[rect(0, 0, 2560, 1440), rect(320, -1080, 1920, 1080)],
             &[27.0, 24.0],
         );

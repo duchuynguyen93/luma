@@ -129,6 +129,8 @@ pub struct Monitor {
     pub hdr: Option<bool>,
     /// Desktop position, used to build the 3D scene.
     pub bounds: Rect,
+    /// Physical image size (width, height) in the panel's native orientation, from the EDID.
+    pub size_mm: Option<(u16, u16)>,
 }
 
 impl Monitor {

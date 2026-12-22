@@ -7,7 +7,7 @@ pub mod math;
 pub mod mesh;
 mod scene;
 
-pub use layout::{Placement, layout_monitors};
+pub use layout::{Placement, diagonal_in_name, layout_monitors, panel_size_inches};
 pub use scene::{MAX_PITCH_DEG, MAX_YAW_DEG, Scene, View};
 
 /// Straight-alpha sRGB colour, channels 0..=1.
