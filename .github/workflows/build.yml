@@ -1,0 +1,54 @@
+# Copied from duchuynguyen93/soundlane @e91902a (MIT) `.github/workflows/build.yml`, adapted for Luma.
+name: build
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+    paths-ignore: ["**.md", "docs/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo build -p luma-app
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+      - run: cargo build -p luma-app -p luma-probe --release
+      - run: cargo build -p luma-app --example scene_spike --release
+      # The runner has no DDC monitor: selfcheck accepts 0 monitors and failing DDC reads, but not
+      # a failing enumeration or a crash.
+      - run: cargo run -p luma-probe --release -- selfcheck
+      - name: Collect artifact files
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Copy-Item target/release/luma.exe dist/ -ErrorAction SilentlyContinue
+          Copy-Item target/release/luma-probe.exe dist/ -ErrorAction SilentlyContinue
+          Copy-Item target/release/examples/scene_spike.exe dist/ -ErrorAction SilentlyContinue
+          Copy-Item target/release/luma-probe-*.txt dist/ -ErrorAction SilentlyContinue
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: luma-windows
+          path: dist/*
+          retention-days: 7
