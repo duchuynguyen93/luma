@@ -1,0 +1,13 @@
+# Copied from duchuynguyen93/soundlane @e91902a (MIT) `crates/ui/Cargo.toml`, renamed for Luma.
+[package]
+name = "luma-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+# Pinned gpui-kit =0.9.0 (gpui-pre 0.3.11); 0.9.1 pulls gpui-pre 0.3.12.
+gpui-kit = "=0.9.0"

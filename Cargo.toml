@@ -1,7 +1,7 @@
 # Copied from duchuynguyen93/soundlane @e91902a (MIT) `Cargo.toml`, renamed for Luma.
 [workspace]
 resolver = "3"
-members = ["crates/core", "crates/platform", "crates/scene3d", "crates/probe"]
+members = ["crates/core", "crates/platform", "crates/ui", "crates/scene3d", "crates/app", "crates/probe"]
 
 [workspace.package]
 version = "0.1.0"
