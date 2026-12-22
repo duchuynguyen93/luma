@@ -8,16 +8,29 @@ use crate::{Fill, Part, Polygon2, Rgba, Surface};
 pub const MAX_YAW_DEG: f32 = 8.0;
 pub const MAX_PITCH_DEG: f32 = 8.0;
 /// The camera looks slightly down at rest, so desk, stands and panel tops can be seen.
-const BASE_PITCH_DEG: f32 = 10.0;
-const FOV_Y_DEG: f32 = 30.0;
+const BASE_PITCH_DEG: f32 = 7.0;
+/// The camera stands slightly to the left at rest (a camera yaw of -14 degrees): this is the
+/// turn of the world that does it, and it shows the left side faces.
+const BASE_YAW_DEG: f32 = 14.0;
+/// A long lens: with a wide one, perspective would hide the side faces the yaw turns towards
+/// the camera on the left monitor.
+const FOV_Y_DEG: f32 = 13.0;
 
 const BEZEL: f32 = 0.35;
-const DEPTH: f32 = 0.9;
+/// Thickness of the panel slab (about 50 mm). Twice a real bezel on purpose: at the size of
+/// the flyout, 25 mm seen at the resting angle is a hairline and the panel reads as flat.
+const DEPTH: f32 = 2.0;
+/// How far the back shell sticks out behind the slab.
+const SHELL_DEPTH: f32 = 1.4;
 const GLOW_STEPS: usize = 14;
 /// How far the outermost glow layer reaches beyond the panel.
-const GLOW_REACH: f32 = 2.6;
+const GLOW_REACH: f32 = 2.2;
+/// The most a glow takes of the gap to a neighbouring panel, so dark stays between two glows.
+const GLOW_GAP_SHARE: f32 = 0.3;
 
 const BODY: Rgba = Rgba::hex(0x3A4050);
+/// The side, top and bottom faces of a panel: lighter than the front, so the depth reads.
+const EDGE: Rgba = Rgba::hex(0x8B95AD);
 const STAND: Rgba = Rgba::hex(0x6B7282);
 const SCREEN_DARK: Rgba = Rgba::hex(0x0B0E16);
 const SCREEN_LOW: Rgba = Rgba::hex(0x3F6FD8);
@@ -57,7 +70,45 @@ fn screen_surface(brightness: f32) -> Surface {
     }
 }
 
-fn monitor_objects(i: usize, p: &Placement, brightness: f32, out: &mut Vec<Object>) {
+/// How far the glow of `p` may reach: left, right, down, up.
+fn glow_limits(p: &Placement, all: &[Placement]) -> [f32; 4] {
+    let mut limits = [GLOW_REACH; 4];
+    for o in all {
+        let beside = o.bottom() < p.top() && o.top() > p.bottom();
+        let above_or_below = o.left() < p.right() && o.right() > p.left();
+        let gaps = [
+            (beside, p.left() - o.right()),
+            (beside, o.left() - p.right()),
+            (above_or_below, p.bottom() - o.top()),
+            (above_or_below, o.bottom() - p.top()),
+        ];
+        for (limit, (facing, gap)) in limits.iter_mut().zip(gaps) {
+            if facing && gap >= 0.0 {
+                *limit = limit.min(gap * GLOW_GAP_SHARE);
+            }
+        }
+    }
+    limits
+}
+
+/// A box of the panel: dark front and back, lighter edges.
+fn panel_box(min: Vec3, max: Vec3, front: Rgba, edge: Rgba) -> Vec<Face> {
+    let mut faces = cuboid(min, max, front);
+    for f in &mut faces {
+        if f.normal().z == 0.0 {
+            f.surface = Surface::Lit(edge);
+        }
+    }
+    faces
+}
+
+fn monitor_objects(
+    i: usize,
+    p: &Placement,
+    brightness: f32,
+    glow_limit: [f32; 4],
+    out: &mut Vec<Object>,
+) {
     let [cx, cy] = p.center;
     let (left, right, bottom, top) = (p.left(), p.right(), p.bottom(), p.top());
     let v = Vec3::new;
@@ -72,11 +123,12 @@ fn monitor_objects(i: usize, p: &Placement, brightness: f32, out: &mut Vec<Objec
     let b = brightness.clamp(0.0, 1.0);
     let glow = (0..GLOW_STEPS)
         .map(|s| {
-            let k = GLOW_REACH * (GLOW_STEPS - s) as f32 / GLOW_STEPS as f32 * (0.4 + 0.6 * b);
+            let t = (GLOW_STEPS - s) as f32 / GLOW_STEPS as f32 * (0.4 + 0.6 * b);
+            let [l, r, d, u] = glow_limit.map(|limit| limit * t);
             rounded_front_quad(
-                [left - k, bottom - k],
-                [right + k, top + k],
-                k,
+                [left - l, bottom - d],
+                [right + r, top + u],
+                GLOW_REACH * t,
                 -DEPTH - 0.5,
                 Surface::Flat(GLOW.alpha(0.038 * b)),
             )
@@ -100,22 +152,35 @@ fn monitor_objects(i: usize, p: &Placement, brightness: f32, out: &mut Vec<Objec
         Part::Stand,
         cuboid(v(cx - bw, 0.0, -bd), v(cx + bw, 0.35, bd - 0.6), STAND),
     ));
+    let back = -DEPTH - SHELL_DEPTH;
     out.push(object(
         3,
         Part::Stand,
         cuboid(
-            v(cx - 0.8, 0.35, -DEPTH - 0.8),
-            v(cx + 0.8, cy, -DEPTH),
+            v(cx - 0.8, 0.35, back - 0.4),
+            v(cx + 0.8, cy, back),
             STAND.shade(0.85),
         ),
     ));
+    // Nearly as wide as the slab, so its side adds to the depth seen from the left.
+    let (ix, iy) = (0.06, p.height * 0.08);
     out.push(object(
         4,
         Part::Body,
-        cuboid(v(left, bottom, -DEPTH), v(right, top, 0.0), BODY),
+        panel_box(
+            v(left + ix, bottom + iy, back),
+            v(right - ix, top - iy, -DEPTH),
+            BODY.shade(0.8),
+            EDGE.shade(0.62),
+        ),
     ));
     out.push(object(
         5,
+        Part::Body,
+        panel_box(v(left, bottom, -DEPTH), v(right, top, 0.0), BODY, EDGE),
+    ));
+    out.push(object(
+        6,
         Part::Screen,
         vec![front_quad(
             [left + BEZEL, bottom + BEZEL],
@@ -135,6 +200,7 @@ impl Scene {
                 i,
                 p,
                 brightness.get(i).copied().unwrap_or(0.0),
+                glow_limits(p, placements),
                 &mut objects,
             );
         }
@@ -156,7 +222,7 @@ impl Scene {
 
     /// World to view space for a camera at `distance` from the scene centre.
     fn view_matrix(&self, view: View, distance: f32) -> Mat4 {
-        let yaw = view.yaw.clamp(-MAX_YAW_DEG, MAX_YAW_DEG).to_radians();
+        let yaw = (view.yaw.clamp(-MAX_YAW_DEG, MAX_YAW_DEG) + BASE_YAW_DEG).to_radians();
         let pitch = view.pitch.clamp(-MAX_PITCH_DEG, MAX_PITCH_DEG) + BASE_PITCH_DEG;
         Mat4::translation(Vec3::new(0.0, 0.0, -distance))
             * Mat4::rotation_x(pitch.to_radians())
@@ -393,23 +459,70 @@ mod tests {
             assert!(first(Part::Stand) < first(Part::Body));
             assert!(first(Part::Body) < first(Part::Screen));
         }
-        // Within one layer the farther object comes first: seen from the right, the right
-        // monitor is nearer.
-        let turned = scene.render(
-            View {
-                yaw: -MAX_YAW_DEG,
-                pitch: 0.0,
-            },
-            600.0,
-            300.0,
-        );
-        let bodies: Vec<usize> = turned
+        // Within one layer the farther object comes first: the camera is on the left, so the
+        // left monitor is nearer.
+        let bodies: Vec<usize> = polys
             .iter()
             .filter(|p| p.part == Part::Body)
             .map(|p| p.monitor)
             .collect();
-        assert_eq!(bodies.first(), Some(&0), "{bodies:?}");
-        assert_eq!(bodies.last(), Some(&1), "{bodies:?}");
+        // Back shells first (right, left), then the slabs (right, left).
+        assert_eq!(bodies.first(), Some(&1), "{bodies:?}");
+        assert_eq!(bodies.last(), Some(&0), "{bodies:?}");
+    }
+
+    fn signed_area(p: &[[f32; 2]]) -> f32 {
+        (0..p.len())
+            .map(|i| {
+                let (a, b) = (p[i], p[(i + 1) % p.len()]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum()
+    }
+
+    #[test]
+    fn no_face_is_inverted_at_rest_or_at_the_parallax_extremes() {
+        let scene = Scene::new(&two(), &[1.0, 1.0]);
+        let mut views = vec![View::default()];
+        for yaw in [-MAX_YAW_DEG, MAX_YAW_DEG] {
+            for pitch in [-MAX_PITCH_DEG, MAX_PITCH_DEG] {
+                views.push(View { yaw, pitch });
+            }
+        }
+        for view in views {
+            for p in scene.render(view, 600.0, 300.0) {
+                // Outward faces wind the same way on screen (y down): negative area.
+                assert!(signed_area(&p.points) < 0.0, "{view:?} {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn side_faces_show_at_rest() {
+        let polys = Scene::new(&two(), &[1.0, 1.0]).render(View::default(), 600.0, 300.0);
+        for monitor in 0..2 {
+            // Front, left side and top of the slab at least.
+            let bodies = polys
+                .iter()
+                .filter(|p| p.part == Part::Body && p.monitor == monitor)
+                .count();
+            assert!(bodies >= 3, "monitor {monitor}: {bodies}");
+        }
+    }
+
+    #[test]
+    fn dark_stays_between_the_glows() {
+        let polys = Scene::new(&two(), &[1.0, 1.0]).render(View::default(), 600.0, 300.0);
+        let edge = |monitor, pick: fn(f32, f32) -> f32, start| {
+            polys
+                .iter()
+                .filter(|p| p.part == Part::Glow && p.monitor == monitor)
+                .flat_map(|p| &p.points)
+                .map(|q| q[0])
+                .fold(start, pick)
+        };
+        let (left_end, right_start) = (edge(0, f32::max, f32::MIN), edge(1, f32::min, f32::MAX));
+        assert!(right_start - left_end > 3.0, "{left_end} {right_start}");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use luma_core::Rect;
 
 /// Air between two neighbouring panels.
-pub const GAP: f32 = 1.0;
+pub const GAP: f32 = 2.0;
 /// Bottom of the lowest panel above the desk (the stand).
 pub const LIFT: f32 = 4.5;
 /// Used when a diagonal is unknown.
