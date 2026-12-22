@@ -1,0 +1,5 @@
+# Copied from duchuynguyen93/soundlane @e91902a (MIT), renamed for Luma.
+/target
+*.log
+luma-probe-*.txt
+.DS_Store
