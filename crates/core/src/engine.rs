@@ -170,6 +170,13 @@ impl Engine {
         Self::default()
     }
 
+    /// An engine that still owes these HDR states from before a crash, see [`crate::restore`].
+    pub fn with_hdr_restore(hdr: BTreeMap<MonitorKey, bool>) -> Self {
+        let mut engine = Self::new();
+        engine.restore.hdr = hdr;
+        engine
+    }
+
     /// The restore points currently held.
     pub fn restore_points(&self) -> &Look {
         &self.restore

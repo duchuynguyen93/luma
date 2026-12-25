@@ -18,6 +18,11 @@ pub fn config_file() -> PathBuf {
     config_dir().join("config.json")
 }
 
+/// `hdr-restore.json` inside [`config_dir`]: HDR states from before a game preset.
+pub fn hdr_restore_file() -> PathBuf {
+    config_dir().join("hdr-restore.json")
+}
+
 /// `%LOCALAPPDATA%\Luma` on Windows: logs live here.
 pub fn local_data_dir() -> PathBuf {
     dirs::data_local_dir()
