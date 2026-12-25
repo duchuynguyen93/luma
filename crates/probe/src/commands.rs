@@ -38,7 +38,15 @@ pub fn run<D: Displays>(
         }
         ["set", monitor, code, value] => {
             let (code, value) = (parse_hex_u8(code)?, parse_value(value)?);
-            with(d, monitor, out, |d, m, out| set(d, m, code, value, out))
+            with(d, monitor, out, |d, m, out| {
+                guarded_set(d, m, code, value, false, out)
+            })
+        }
+        ["set", monitor, code, value, "--force"] => {
+            let (code, value) = (parse_hex_u8(code)?, parse_value(value)?);
+            with(d, monitor, out, |d, m, out| {
+                guarded_set(d, m, code, value, true, out)
+            })
         }
         ["sweep", monitor] => with(d, monitor, out, |d, m, out| sweep(d, m, env, out)),
         ["refresh", monitor, hz] => {
@@ -293,6 +301,39 @@ fn get<D: Displays>(d: &mut D, m: &Monitor, code: u8, out: &mut dyn Sink) -> i32
     }
 }
 
+/// What a write of this code can do that is hard to undo; `None` for the harmless ones.
+fn danger(code: u8) -> Option<&'static str> {
+    match code {
+        0x04 => Some("factory reset"),
+        0x05 => Some("factory brightness and contrast reset"),
+        0x06 => Some("factory geometry reset"),
+        0x08 => Some("factory colour reset"),
+        0x0A => Some("factory TV reset"),
+        vcp::INPUT_SOURCE => Some("input switch, the PC may lose the screen"),
+        vcp::POWER_MODE => Some("power mode, the screen may not come back"),
+        _ => None,
+    }
+}
+
+/// The free-form `set`: dangerous codes need `--force`.
+fn guarded_set<D: Displays>(
+    d: &mut D,
+    m: &Monitor,
+    code: u8,
+    value: u16,
+    force: bool,
+    out: &mut dyn Sink,
+) -> i32 {
+    if let Some(what) = danger(code) {
+        out.line(&format!("WARNING: VCP 0x{code:02X} is {what}"));
+        if !force {
+            out.line("not written: add --force if you really mean it");
+            return EXIT_FAIL;
+        }
+    }
+    set(d, m, code, value, out)
+}
+
 fn set<D: Displays>(d: &mut D, m: &Monitor, code: u8, value: u16, out: &mut dyn Sink) -> i32 {
     let start = Instant::now();
     let r = d.set_vcp(&m.key, code, value);
@@ -317,13 +358,13 @@ fn sweep<D: Displays>(d: &mut D, m: &Monitor, env: &mut Env<'_>, out: &mut dyn S
         Err(e) => return fail(out, "cannot read brightness", &e),
     };
     out.line(&format!("brightness before: {}", vcp_text(Some(old))));
+    let (low, high) = match (old.raw_from_percent(30), old.raw_from_percent(70)) {
+        (Ok(low), Ok(high)) => (low, high),
+        (Err(e), _) | (_, Err(e)) => return fail(out, "cannot sweep brightness", &e),
+    };
     let mut code = EXIT_OK;
     // The old value is written last, whatever happened before.
-    for value in [
-        old.raw_from_percent(30),
-        old.raw_from_percent(70),
-        old.current,
-    ] {
+    for value in [low, high, old.current] {
         if set(d, m, vcp::BRIGHTNESS, value, out) != EXIT_OK {
             code = EXIT_FAIL;
         }
@@ -487,6 +528,21 @@ mod tests {
         assert!(text.contains("0xC0262582"), "{text}");
         let values: Vec<u16> = d.writes.iter().map(|w| w.2).collect();
         assert_eq!(values, [70, 55]);
+    }
+
+    #[test]
+    fn dangerous_codes_need_force() {
+        let mut d = mock();
+        for code in ["04", "05", "06", "08", "0A", "D6", "60"] {
+            let (exit, text) = go(&mut d, &["set", "1", code, "1"], true);
+            assert_eq!(exit, Some(EXIT_FAIL), "{code}");
+            assert!(text.contains("--force"), "{text}");
+        }
+        assert!(d.writes.is_empty());
+        let (exit, text) = go(&mut d, &["set", "1", "D6", "1", "--force"], false);
+        assert_eq!(exit, Some(EXIT_OK));
+        assert!(text.contains("WARNING"), "{text}");
+        assert_eq!(d.writes.len(), 1);
     }
 
     #[test]
