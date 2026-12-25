@@ -131,8 +131,10 @@ impl SpikeView {
             return;
         };
         let key = m.key.clone();
-        let raw = current.raw_from_percent(percent.round().clamp(0.0, 100.0) as u8);
-        if let Err(e) = self.displays.set_vcp(&key, vcp::BRIGHTNESS, raw) {
+        let written = current
+            .raw_from_percent(percent.round().clamp(0.0, 100.0) as u8)
+            .and_then(|raw| self.displays.set_vcp(&key, vcp::BRIGHTNESS, raw));
+        if let Err(e) = written {
             log::warn!("mock: {e}");
         }
         self.monitors = self.displays.monitor_list();

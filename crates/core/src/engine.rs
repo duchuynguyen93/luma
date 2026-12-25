@@ -3,7 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use crate::model::{AppKey, Config, DdcSupport, Levels, Look, Monitor, MonitorKey, Preset, vcp};
+use crate::model::{
+    AppKey, Config, DdcSupport, Levels, Look, Monitor, MonitorKey, Preset, Vcp, vcp,
+};
 use crate::schedule::{
     FADE_SECS, FADE_STEP_SECS, Field, Now, Scheduled, fade_level, levels_at, point_passed,
 };
@@ -141,6 +143,16 @@ impl Latch {
     }
 }
 
+/// The known value of a slider. A maximum of 0 counts as unknown: nothing can be computed from it,
+/// and it must not be remembered as 0 %.
+fn usable(m: &Monitor, field: Field) -> Option<Vcp> {
+    let value = match field {
+        Field::Brightness => m.brightness,
+        Field::Contrast => m.contrast,
+    };
+    value.filter(|v| v.max > 0)
+}
+
 /// The stateful part: restore points of presets and the start and pacing of schedule fades.
 #[derive(Clone, Debug, Default)]
 pub struct Engine {
@@ -208,10 +220,7 @@ impl Engine {
             {
                 let mut steps = Vec::new();
                 for field in Field::ALL {
-                    let known = match field {
-                        Field::Brightness => m.brightness,
-                        Field::Contrast => m.contrast,
-                    };
+                    let known = usable(m, field);
                     let (Some(mut percent), Some(known)) = (field.get(levels), known) else {
                         continue;
                     };
@@ -225,7 +234,9 @@ impl Engine {
                             continue;
                         }
                     }
-                    let value = known.raw_from_percent(percent);
+                    let Ok(value) = known.raw_from_percent(percent) else {
+                        continue;
+                    };
                     if value == known.current {
                         continue;
                     }
@@ -277,10 +288,7 @@ impl Engine {
             let Some(m) = monitors.iter().find(|m| m.key == slot.0) else {
                 continue;
             };
-            let known = match slot.1 {
-                Field::Brightness => m.brightness,
-                Field::Contrast => m.contrast,
-            };
+            let known = usable(m, slot.1);
             self.fades.entry(slot.clone()).or_insert_with(|| {
                 let (at, from) = known.map_or((s.since, s.from), |v| (now.unix, v.percent()));
                 Latch {
@@ -313,11 +321,9 @@ impl Engine {
         for m in monitors {
             if let Some(levels) = held.levels.get(&m.key) {
                 for field in Field::ALL {
-                    let known = match field {
-                        Field::Brightness => m.brightness,
-                        Field::Contrast => m.contrast,
+                    let Some(known) = usable(m, field) else {
+                        continue;
                     };
-                    let Some(known) = known else { continue };
                     if field.get(levels).is_none() {
                         continue;
                     }
@@ -362,14 +368,11 @@ impl Engine {
                     let Some(old) = field.get(saved) else {
                         continue;
                     };
-                    let known = match field {
-                        Field::Brightness => m.brightness,
-                        Field::Contrast => m.contrast,
-                    };
+                    let known = usable(m, field);
                     let slot = target.levels.entry(key.clone()).or_default();
                     if field.get(slot).is_none() {
                         field.set(slot, Some(old));
-                        if known.is_some_and(|v| v.current != v.raw_from_percent(old)) {
+                        if known.is_some_and(|v| v.raw_from_percent(old) != Ok(v.current)) {
                             continue;
                         }
                     }
@@ -444,7 +447,7 @@ mod tests {
 
     use super::*;
     use crate::mock::{HONGXIA, MockDisplays, TUF};
-    use crate::model::{Location, Schedule, SchedulePoint, TimeSpec, Vcp};
+    use crate::model::{Location, Schedule, SchedulePoint, TimeSpec};
     use crate::throttle::Throttle;
 
     const OFFSET: i32 = 7 * 60;
@@ -930,6 +933,25 @@ mod tests {
         apply_all(&mut monitors, &again);
         let after = engine.tick(&c, at(13, 0, 2), &[], &mut None, &monitors);
         assert_eq!(after, Vec::new());
+        assert_eq!(engine.restore_points(), &Look::default());
+    }
+
+    #[test]
+    fn a_maximum_of_zero_is_never_written_or_remembered() {
+        let mut c = config();
+        c.presets.push(preset("g", "game.exe", 100));
+        let mut monitors = MockDisplays::two_monitors().monitor_list();
+        monitors[0].brightness = Some(Vcp { current: 0, max: 0 });
+        let mut engine = Engine::new();
+        let running = [AppKey::new("game.exe")];
+        for (now, apps) in [
+            (at(17, 0, 0), &running[..]),
+            (at(18, 5, 0), &[][..]),
+            (at(20, 0, 0), &[][..]),
+        ] {
+            let acts = engine.tick(&c, now, apps, &mut None, &monitors);
+            assert_eq!(acts, Vec::new());
+        }
         assert_eq!(engine.restore_points(), &Look::default());
     }
 }

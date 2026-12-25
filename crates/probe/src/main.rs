@@ -16,6 +16,7 @@ luma-probe <command>
   list                        every monitor: identity, DDC, capabilities, values, modes, HDR
   get <monitor> <vcp>         read a VCP code (hex, e.g. 10 = brightness)
   set <monitor> <vcp> <value> write a VCP code (value decimal, or hex with 0x)
+      [--force]               needed for 04 05 06 08 0A (resets), 60 (input), D6 (power)
   sweep <monitor>             brightness 30 % -> 70 % -> previous value, timing each step
   refresh <monitor> <hz>      change the refresh rate (not saved across reboots)
   hdr <monitor> on|off        switch HDR

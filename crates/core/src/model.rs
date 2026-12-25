@@ -4,6 +4,8 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
+use crate::error::BackendError;
+
 /// VCP codes Luma uses (MCCS).
 pub mod vcp {
     pub const BRIGHTNESS: u8 = 0x10;
@@ -93,9 +95,16 @@ impl Vcp {
         ((u32::from(self.current).min(max) * 100 + max / 2) / max) as u8
     }
 
-    /// The raw value for `percent` of this control, rounded.
-    pub fn raw_from_percent(self, percent: u8) -> u16 {
-        ((u32::from(percent.min(100)) * u32::from(self.max) + 50) / 100) as u16
+    /// The raw value for `percent` of this control, rounded. An error when the monitor reports a
+    /// maximum of 0 (not supported, or a bad reply): any percent would become 0, a dark screen.
+    pub fn raw_from_percent(self, percent: u8) -> Result<u16, BackendError> {
+        if self.max == 0 {
+            return Err(BackendError::failed(
+                "monitor reports a maximum of 0 (not supported or bad data): converting a percent",
+                None,
+            ));
+        }
+        Ok(((u32::from(percent.min(100)) * u32::from(self.max) + 50) / 100) as u16)
     }
 }
 
@@ -260,8 +269,9 @@ mod tests {
             max: 255,
         };
         assert_eq!(v.percent(), 50);
-        assert_eq!(v.raw_from_percent(100), 255);
-        assert_eq!(v.raw_from_percent(50), 128);
+        assert_eq!(v.raw_from_percent(100), Ok(255));
+        assert_eq!(v.raw_from_percent(50), Ok(128));
+        assert!(Vcp { current: 5, max: 0 }.raw_from_percent(50).is_err());
         assert_eq!(Vcp { current: 5, max: 0 }.percent(), 0);
         assert_eq!(
             Vcp {
