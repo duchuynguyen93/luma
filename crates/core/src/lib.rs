@@ -9,6 +9,7 @@ pub mod engine;
 pub mod error;
 pub mod mock;
 pub mod model;
+pub mod restore;
 pub mod schedule;
 pub mod store;
 pub mod sun;
@@ -22,5 +23,6 @@ pub use model::{
     AppKey, Config, DdcSupport, Effects, InputSource, Levels, Location, Look, Monitor, MonitorKey,
     MotionPref, Preset, ProcInfo, Rect, Schedule, SchedulePoint, TimeSpec, Vcp, vcp,
 };
+pub use restore::{HdrPoints, HdrStateFile};
 pub use store::{Store, StoreError};
 pub use throttle::Throttle;
